@@ -17,7 +17,8 @@ doesn't happen. It all runs on your Claude plan, not on paid API tokens.
    sheets.
 4. **Review:** Claude Code looks at the sheets, zooms in where needed, and writes:
    - `verdicts.tsv`: `keep` or `move` for each event, with a note, the species it
-     identified confidently, and which pictures are good enough to share
+     identified confidently, which pictures are good enough to share, and the number
+     plate of each vehicle
    - `summary.md`: the phone summary
    - `people.txt`, if anyone was seen
    - ranked crops of the best moments
@@ -25,7 +26,9 @@ doesn't happen. It all runs on your Claude plan, not on paid API tokens.
 
    Claude itself never moves or deletes anything.
 5. **File:** the script applies the verdicts. `keep` leaves files in place and records
-   them as reviewed. `move` moves them to `~/capture/to-delete/<same path>`.
+   them as reviewed. `move` moves them to `~/capture/to-delete/<same path>`. Any event
+   with a vehicle is kept whatever its verdict, and its plates are added to the plate
+   log (see below).
 6. **Share:** if SmugMug is set up, the pictures marked for sharing are uploaded, one
    album per species (see below).
 7. **Notify:** Pushover messages are sent, but only when there's something new:
@@ -39,7 +42,7 @@ doesn't happen. It all runs on your Claude plan, not on paid API tokens.
 
 Up to 2 batches (400 files) are handled per run. A backlog carries over to the next run.
 
-**What gets kept:** people, vehicles, dogs and any other sign of human activity; any
+**What gets kept:** people, vehicles (always: see *Number plates*), dogs and any other sign of human activity; any
 wild mammal; any unusual bird or animal; anything uncertain. **What gets moved:**
 nothing there (wind, leaves, fog, glare) or only routine visitors, which are set in
 `config.json` → `routine`. The defaults are blackbird, wood pigeon and domestic cats. Add
@@ -268,6 +271,29 @@ as a service and use `proxy_pass http://127.0.0.1:8080;` (the resolver lines are
 
 Only pages made after this was set up have the buttons.
 
+## Number plates
+
+Every vehicle the review sees gets its plate read. The review zooms in on the plate in
+the camera's photo and in several video frames, frame by frame for a moving vehicle,
+before writing it down. Characters it can't read with confidence are written as `?`
+(`AB12 C?E`), and a plate it can't read at all as `unread`. They appear in the people
+alert, the summary and on the alert page.
+
+Events with a vehicle are always kept: a `move` verdict is overruled, and **No,
+discard** on the alert page leaves them where they are.
+
+Each reading is added to `plates.tsv` in this folder: time, camera, plate, event, files
+and the review's note, one line per vehicle. It's only ever added to, and is ignored by
+git like `report.md`. To search it, give part of a plate, with `?` for any character
+(spaces are ignored). Partial readings match too, so `AB12 CDE` also finds `AB12 C?E`:
+
+    python3 trailcam.py plates AB12
+    python3 trailcam.py plates "AB?2 C"
+
+How legible a plate is depends mostly on how many pixels it covers: aim a camera so
+that a plate is at least 100 pixels wide where vehicles pass, and give it a photo or a
+high-resolution still on each trigger if it can take one.
+
 ## Wildlife gallery on SmugMug (optional)
 
 The review fills two extra columns in `verdicts.tsv`: `species` (wild animals and birds
@@ -341,6 +367,7 @@ about two weeks of runs and a lot of your plan allowance.
 | `python3 trailcam.py purge` | Run the 30-day cleanup now |
 | `python3 trailcam.py share` | Upload anything waiting for SmugMug now |
 | `python3 trailcam.py checks` | Apply answers given on the alert pages now |
+| `python3 trailcam.py plates AB12` | Plate log lines containing AB12 (`?` for any character) |
 | `python3 trailcam.py backfill --sources trailcam` | Queue earlier kept events for species review |
 
 To rescue a file from `to-delete`, move it back. To have it reviewed again, also make
