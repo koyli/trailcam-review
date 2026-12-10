@@ -17,6 +17,7 @@ All state lives next to this script; settings are in config.json (copied from co
                          move clips of the skip_kinds types to to-delete
   notify [--purged N]    send Pushover messages for batches not yet reported
   checks                 apply the answers given on the alert pages to "check by eye" events
+  plates [TEXT]          the number-plate log, or the readings containing TEXT (? matches any character)
   serve [--port N]       small web service that records those answers (behind the web server)
   share                  upload good pictures of identified wildlife to SmugMug
   backfill [--sources S ...] [--match REGEX] [--reshare | --videos]
@@ -62,6 +63,8 @@ BATCHES = HERE / "batches"
 REVIEWED = HERE / "reviewed.txt"
 ZOOMS = HERE / "zooms"
 DECISIONS = HERE / "decisions"   # answers given on the alert pages, written by serve
+PLATES = HERE / "plates.tsv"     # every number plate the reviews have read, oldest first
+VERDICT_COLS = 8                 # event verdict note files species share check plates
 
 IMAGE_EXT = {".jpg", ".jpeg", ".png"}
 VIDEO_EXT = {".mp4", ".mkv", ".avi", ".mov", ".m4v"}
@@ -423,10 +426,10 @@ def build_batch(events, verdicts=None):
         for row in index:
             f.write("\t".join(map(str, row)) + "\n")
     with open(batch / "verdicts.tsv", "w") as f:
-        f.write("event\tverdict\tnote\tfiles\tspecies\tshare\tcheck\n")
+        f.write("event\tverdict\tnote\tfiles\tspecies\tshare\tcheck\tplates\n")
         for e_no, ev in enumerate(events):
             verdict, note, species, share = (*verdicts[e_no], "", "")[:4] if verdicts else ("?", "", "", "")
-            f.write(f"E{e_no}\t{verdict}\t{note}\t{files_field(ev['files'])}\t{species}\t{share}\t\n")
+            f.write(f"E{e_no}\t{verdict}\t{note}\t{files_field(ev['files'])}\t{species}\t{share}\t\t\n")
     (batch / "problems.txt").write_text("\n".join(problems) + ("\n" if problems else ""))
     return batch
 
@@ -560,6 +563,20 @@ def cmd_done(args):
     if unanswered and not args.force:
         sys.exit(f"{batch.name}: {len(unanswered)} events have no keep/move verdict; batch left pending")
 
+    # A vehicle is always kept, whatever the verdict says.
+    lines = (batch / "verdicts.tsv").read_text().splitlines()
+    forced = 0
+    for i, r in enumerate(rows):
+        r += [""] * (VERDICT_COLS - len(r))
+        if r[7].strip() and r[1].strip().lower() == "move":
+            r[1], r[2] = "keep", f"{r[2].strip()} - kept: vehicle".lstrip(" -")
+            forced += 1
+    if forced:
+        write_atomic(batch / "verdicts.tsv", "\n".join([lines[0]] + ["\t".join(r) for r in rows]) + "\n")
+        log(f"{batch.name}: {forced} vehicle event(s) marked move were kept")
+    if not (batch / "DONE").exists():
+        log_plates(batch, rows)
+
     kept_files, moved_files, kept_events, moved_events, missing = [], [], 0, 0, 0
     TO_DELETE.mkdir(parents=True, exist_ok=True)
     for r in rows:
@@ -590,6 +607,54 @@ def cmd_done(args):
         (batch / "NOTIFIED").write_text(datetime.now().isoformat() + "\n")
     log(f"{batch.name}: kept {len(kept_files)} files ({kept_events} events), "
         f"moved {len(moved_files)} files ({moved_events} events) to {TO_DELETE}")
+
+
+def plate_readings(field):
+    """The readings in a plates column: "AB12 CDE, unread" -> ["AB12 CDE", "unread"]."""
+    return [re.sub(r"\s+", " ", p).strip().upper() if p.strip().lower() != "unread" else "unread"
+            for p in field.split(",") if p.strip()]
+
+
+def log_plates(batch, rows):
+    """Add the batch's plate readings to plates.tsv (one line per vehicle)."""
+    new = []
+    for r in rows:
+        files = event_files(r[3])
+        if not r[7].strip() or not files:
+            continue
+        first = ROOT / files[0]
+        when = capture_time(first) if first.exists() else None
+        for plate in plate_readings(r[7]):
+            new.append("\t".join([when.isoformat(sep=" ", timespec="seconds") if when else "",
+                                  camera_of(first), plate, f"{batch.name}/{r[0]}", r[3],
+                                  re.sub(r"\s+", " ", r[2]).strip()]))
+    if not new:
+        return
+    head = "" if PLATES.exists() else "time\tcamera\tplate\tevent\tfiles\tnote\n"
+    with open(PLATES, "a") as f:
+        f.write(head + "\n".join(new) + "\n")
+    log(f"{batch.name}: {len(new)} plate reading(s) added to {PLATES.name}")
+
+
+def plate_matches(text, plate):
+    """True if text appears in plate, ignoring spaces, where a ? on either side matches any
+    one character: AB12 finds AB12 CDE, and AB12 CDE also finds the partial AB12 C?E."""
+    t, p = (re.sub(r"[\s-]+", "", x.upper()) for x in (text, plate))
+    return any(all(a == b or "?" in (a, b) for a, b in zip(t, p[i:i + len(t)]))
+               for i in range(len(p) - len(t) + 1))
+
+
+def cmd_plates(args):
+    """Print the plate log, or the readings that could be TEXT."""
+    if not PLATES.exists():
+        print("No plates logged yet.")
+        return
+    lines = PLATES.read_text().splitlines()
+    if args.text:
+        lines = lines[:1] + [l for l in lines[1:]
+                             if (pl := (l.split("\t") + ["", "", ""])[2]) != "unread"
+                             and plate_matches(args.text, pl)]
+    print("\n".join(lines))
 
 
 def cmd_clear_skipped(args):
@@ -833,7 +898,7 @@ def build_alert_page(batches, people, when, token=None):
     kept, checks, check_cards, clip_n = [], {}, [], 0
     for b in batches:
         for line in (b / "verdicts.tsv").read_text().splitlines()[1:]:
-            r = line.split("\t") + [""] * 7
+            r = line.split("\t") + [""] * VERDICT_COLS
             guess = r[6].strip()
             if not guess and r[1].strip().lower() != "move" and UNSURE_RE.search(r[2]):
                 guess = "?"  # the review was unsure but didn't offer a guess
@@ -853,8 +918,10 @@ def build_alert_page(batches, people, when, token=None):
                         media.append(f"<video controls playsinline preload=metadata src='{url}'></video>")
             first = ROOT / event_files(r[3])[0]
             head = f"{camera_of(first)} · {capture_time(first):%d %b %H:%M:%S}" if first.exists() else r[0]
+            plates = ", ".join(plate_readings(r[7]))
             card = (f"<b>{html.escape(r[2].strip() or 'kept')}</b>"
-                    f"<div class=muted>{html.escape(head)}</div>{''.join(media)}")
+                    + (f"<div>Plates: <b>{html.escape(plates)}</b></div>" if plates else "")
+                    + f"<div class=muted>{html.escape(head)}</div>{''.join(media)}")
             if guess:
                 key = f"{b.name}/{r[0]}"
                 checks[key] = guess
@@ -1047,14 +1114,16 @@ def apply_decision(d):
     """Apply one recorded answer to its event in verdicts.tsv; returns what happened."""
     v = BATCHES / d["batch"] / "verdicts.tsv"
     lines = v.read_text().splitlines()
-    width = len(lines[0].split("\t"))
+    width = max(len(lines[0].split("\t")), VERDICT_COLS)
     for i, line in enumerate(lines[1:], 1):
         r = line.split("\t")
         r += [""] * (width - len(r))
         if r[0] != d["event"]:
             continue
         note = r[2].strip()
-        if d["action"] == "discard":
+        if d["action"] == "discard" and r[7].strip():
+            result = "Kept: events with a vehicle are always kept."
+        elif d["action"] == "discard":
             moved = 0
             for f in event_files(r[3]):
                 if (ROOT / f).exists():
@@ -1543,6 +1612,8 @@ def main():
     n.add_argument("--purged", type=int, default=0)
     sub.add_parser("share")
     sub.add_parser("checks")
+    pl = sub.add_parser("plates")
+    pl.add_argument("text", nargs="?", help="part of a plate, e.g. AB12 or AB?2C")
     sv = sub.add_parser("serve")
     sv.add_argument("--host", default="0.0.0.0")
     sv.add_argument("--port", type=int, default=8080)
@@ -1558,7 +1629,7 @@ def main():
     {"status": cmd_status, "next": cmd_next, "prompt": cmd_prompt, "crop": cmd_crop,
      "burst": cmd_burst, "done": cmd_done, "purge": cmd_purge, "clear-skipped": cmd_clear_skipped,
      "notify": cmd_notify, "share": cmd_share, "checks": cmd_checks, "serve": cmd_serve,
-     "backfill": cmd_backfill,
+     "backfill": cmd_backfill, "plates": cmd_plates,
      "smugmug-auth": cmd_smugmug_auth}[args.cmd](args)
 
 

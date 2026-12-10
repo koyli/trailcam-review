@@ -1,5 +1,6 @@
 # Private results and state: kept on this machine or the server, never published.
 report.md
+plates.tsv
 reviewed.txt
 highlights/
 *.jpg
