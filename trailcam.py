@@ -77,6 +77,9 @@ MIN_BLOB = 5          # blob size (pixels) that counts as "something moved"
 MAX_SAMPLES = 120     # long clips are sampled more sparsely than 2 fps
 EVENT_GAP = 5         # seconds; files from one camera this close together are one event
 TRAILCAM_RE = re.compile(r"^([A-Z0-9]+)_(\d{8})(\d{6})_(\d+)(?:\D.*)?$", re.I)  # "_o (1)": a copy
+# ESP32 cameras (esp32cam-ai): <id>_<YYYYmmdd>_<HHMMSS>[_snap|_<n>].avi in UTC, or
+# <id>_b<boot>_<ms> before the clock is set. <id> is 4 hex digits from the MAC.
+ESP32_RE = re.compile(r"^([0-9A-F]{4})_(?:(\d{8})_(\d{6})|b\d+_\d+)(?:_.*)?$", re.I)
 DATE_DIR_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 TIME_PREFIX_RE = re.compile(r"^(\d{6})(?:\D|$)")
 DATETIME_PREFIX_RE = re.compile(r"^(\d{14})(?:\D|$)")
@@ -187,6 +190,13 @@ def capture_time(p):
             return datetime.strptime(m.group(2) + m.group(3), "%Y%m%d%H%M%S")
         except ValueError:
             pass
+    m = ESP32_RE.match(p.stem)
+    if m and m.group(2):
+        try:
+            utc = datetime.strptime(m.group(2) + m.group(3), "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
+            return utc.astimezone().replace(tzinfo=None)  # local time, like the other cameras
+        except ValueError:
+            pass
     # motion: <YYYYmmddHHMMSS>-<event>.mkv
     t = DATETIME_PREFIX_RE.match(p.stem)
     if t:
@@ -205,13 +215,28 @@ def capture_time(p):
 
 
 def camera_of(p):
-    """Trail cameras name themselves in the file name; elsewhere the camera is the
-    folder directly under the source (motion/anpr/..., ring-events/front-door/...)."""
+    """Trail cameras and ESP32 cameras name themselves in the file name; elsewhere the
+    camera is the folder directly under the source (motion/anpr/...,
+    ring-events/front-door/...). config.json's camera_names can rename any of them."""
     m = TRAILCAM_RE.match(p.stem)
     if m:
-        return m.group(1).upper()
-    parts = p.relative_to(ROOT).parts
-    return f"{parts[0]}:{parts[1]}" if len(parts) > 2 else parts[0]
+        cam = m.group(1).upper()
+    elif (m := ESP32_RE.match(p.stem)):
+        cam = f"esp32cam:{m.group(1).upper()}"
+        # The name set on the camera, which the upload server keeps in .name in the
+        # camera's folder (clips from before per-camera folders sit beside it).
+        for d in (p.parent, p.parent / m.group(1).upper()):
+            try:
+                name = (d / ".name").read_text().strip()
+            except OSError:
+                continue
+            if name:
+                cam = f"esp32cam:{name}"
+                break
+    else:
+        parts = p.relative_to(ROOT).parts
+        cam = f"{parts[0]}:{parts[1]}" if len(parts) > 2 else parts[0]
+    return CONFIG.get("camera_names", {}).get(cam, cam)
 
 
 # ---------- video helpers ----------
