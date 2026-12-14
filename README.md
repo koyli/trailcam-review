@@ -349,6 +349,15 @@ clip. Photos and frames already in an album aren't uploaded again.
 | `smugmug.folder`, `smugmug.privacy` | `Wildlife`, `Unlisted` | The folder for species albums, and who can see it (`Public`, `Unlisted`, `Private`) |
 | `smugmug.album_privacy` | `Public` | The albums' own setting; the folder's still applies. `Unlisted` hides them when browsing the folder |
 | `smugmug.exclude` | `rat` | Species never uploaded (any word of the name matches) |
+| `camera_names` | none | Rename cameras in reports and alerts, e.g. `{"motion:anpr": "drive", "esp32cam:2372": "bench"}` |
+
+**Which camera.** Trail cameras and ESP32 cameras (esp32cam-ai) name themselves in
+the file name: `<ID>_<YYYYmmddHHMMSS>_<n>`, and `<id>_<YYYYmmdd>_<HHMMSS>[_snap].avi`
+in UTC (shown in local time), which becomes camera `esp32cam:<id>`. An ESP32
+camera's name set on the camera itself replaces the id: the upload server keeps it
+in `.name` in the camera's folder, `motion/esp32cam/<id>/`. Other cameras are the
+folder under the source (`motion:anpr`, `ring-events:front-door`).
+`camera_names` renames any of them.
 
 ## Already-reviewed footage
 
