@@ -869,6 +869,16 @@ def media_url(r):
     return f"{web_base()}/media/" + urllib.parse.quote(r)
 
 
+def mixed_size(video):
+    """(width, height) of the biggest frames, if the clip's frames aren't all one size; else None.
+    An ESP32-CAM clip starts with small frames from before the trigger, then switches up."""
+    r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0",
+                        "-show_entries", "frame=width,height", "-of", "csv=p=0", str(video)],
+                       capture_output=True, text=True)
+    sizes = {(int(w), int(h)) for w, h in re.findall(r"^(\d+),(\d+)", r.stdout, re.M)}
+    return max(sizes, key=lambda s: s[0] * s[1]) if len(sizes) > 1 else None
+
+
 def playable(src, page_dir, n):
     """URL for a clip a phone browser can play: mp4s as they are; H.264 in other
     containers (motion's .mkv) remuxed, and anything else (the ESP32's MJPEG .avi,
@@ -881,6 +891,10 @@ def playable(src, page_dir, n):
     probe = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0",
                             "-show_entries", "stream=codec_name", "-of", "csv=p=0", str(src)],
                            capture_output=True, text=True)
+    # ffmpeg makes the whole mp4 the first frame's size, unless told otherwise.
+    size = mixed_size(src) if probe.stdout.strip() == "mjpeg" else None
+    if size:
+        encode += ["-vf", f"scale={size[0]}:{size[1]}"]
     for codec in ([["-c", "copy"]] if probe.stdout.strip() == "h264" else []) + [encode]:
         r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(src), *codec,
                             "-movflags", "+faststart", str(out)], capture_output=True)
