@@ -62,7 +62,7 @@ nothing there (wind, leaves, fog, glare) or only routine visitors, which are set
 
 1. Install the tools (Debian/Ubuntu):
    ```bash
-   sudo apt update && sudo apt install -y ffmpeg python3 python3-pil cron curl
+   sudo apt update && sudo apt install -y ffmpeg python3 python3-pil python3-opencv cron curl
    ```
 2. Install Claude Code, then run `claude` once and log in **with your Claude account**,
    not an API key:
@@ -373,6 +373,7 @@ about two weeks of runs and a lot of your plan allowance.
 | `python3 trailcam.py status` | Folders found, unreviewed count, pending batches |
 | `python3 trailcam.py crop FILE --t 7 --box 0,0.2,0.8,0.7` | Full-resolution zoom |
 | `python3 trailcam.py burst FILE --start 1 --end 4 --fps 8` | Frame-by-frame sheet |
+| `python3 trailcam.py plate FILE --t 2 --box 0.87,0.55,0.04,0.04` | Follow a number plate through the clip and stack the frames into a clearer picture |
 | `python3 trailcam.py purge` | Run the 30-day cleanup now |
 | `python3 trailcam.py share` | Upload anything waiting for SmugMug now |
 | `python3 trailcam.py checks` | Apply answers given on the alert pages now |

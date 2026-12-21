@@ -1,10 +1,11 @@
-# Isolated runtime for the camera review: ffmpeg, Python with Pillow, and Claude Code.
+# Isolated runtime for the camera review: ffmpeg, Python with Pillow and
+# OpenCV (for stacking number-plate frames), and Claude Code.
 # The kit folder, the footage and the secrets are mounted in at run time (see compose.yaml).
 FROM debian:bookworm-slim
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      ffmpeg python3 python3-pil curl ca-certificates util-linux bash \
+      ffmpeg python3 python3-pil python3-opencv curl ca-certificates util-linux bash \
  && rm -rf /var/lib/apt/lists/*
 
 # Run as your own user ID so files moved in ~/capture keep their normal ownership.
