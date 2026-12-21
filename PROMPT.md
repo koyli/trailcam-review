@@ -27,6 +27,14 @@ The batch to review is: `{{BATCH}}`
      is largest and sharpest, then `crop` a tight `--box` around the plate itself in
      several of them (use `burst` with `--box` on a moving vehicle to see them all). A
      photo from the same event is usually sharper than a video frame: try it first.
+     On a video, then run `python3 trailcam.py plate "FILE" --t SECONDS --box x,y,w,h`
+     with the time and tight box of the frame where the plate is clearest, and Read the
+     picture it prints. It follows the plate through the clip, lines the frames up and
+     averages them, which brings out characters no single frame shows; give
+     `--start`/`--end` if the plate is in view for longer than 1.5 s either side. Trust a
+     character only if it is the same in the average and the median, and doesn't
+     contradict the single frames; otherwise write `?`. Add `plate from stack` to the
+     note when the stack showed characters the single frames didn't.
      At night the plate often glares white in infrared: look for a frame where the
      vehicle is further away or at an angle, where it doesn't.
    - **Before calling any event "nothing there", open a full-resolution `crop` of its

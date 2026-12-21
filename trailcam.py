@@ -11,6 +11,9 @@ All state lives next to this script; settings are in config.json (copied from co
                          full-resolution zoom (box as fractions 0-1 of the frame)
   burst FILE --start A --end B [--fps N] [--box x,y,w,h]
                          frame-by-frame sheet of part of a video
+  plate FILE --t SEC --box x,y,w,h [--start A --end B]
+                         follow a number plate through the clip and stack the frames
+                         (needs OpenCV: apt install python3-opencv)
   done BATCH [--force]   apply verdicts: keep in place, or move to to-delete
   purge                  delete to-delete files older than delete_after_days; prints the count
   clear-skipped [--dry-run]
@@ -562,6 +565,207 @@ def cmd_burst(args):
         out = ZOOMS / f"{zoom_stem(src)}_burst_{args.start}-{args.end}.jpg"
         make_sheet(tiles, out, cols=6, tw=400)
     log(str(out))
+
+
+# ---------- number plates: follow one plate through the clip and stack the frames ----------
+
+PLATE_UP = 4            # stacking works on frames enlarged this much
+PLATE_MAX_FRAMES = 75   # frames held in memory (3 s of 25 fps video); longer spans are thinned
+PLATE_MIN_MATCH = 0.5   # tracking stops when the plate is lost (blocked, out of frame)
+PLATE_MIN_ECC = 0.7     # frames that won't line up with the chosen one are left out
+
+
+def video_size_rate(video):
+    r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                        "stream=avg_frame_rate,r_frame_rate", "-of", "csv=p=0", str(video)],
+                       capture_output=True, text=True)
+    for rate in r.stdout.strip().split(","):
+        num, _, den = rate.partition("/")
+        try:
+            fps = float(num) / float(den or 1)
+            if 0 < fps < 240:
+                return fps
+        except (ValueError, ZeroDivisionError):
+            pass
+    return 25.0
+
+
+def plate_frames(src, start, end, W, H, np, gray=False):
+    """The frames from start to end (thinned to PLATE_MAX_FRAMES), at the size of the
+    reference frame, one at a time as BGR (or grey) arrays. Yields (index, frame)."""
+    step = max(1, round((end - start) * video_size_rate(src) / PLATE_MAX_FRAMES))
+    vf = f"scale={W}:{H}" + (f",select=not(mod(n\\,{step}))" if step > 1 else "")
+    depth = 1 if gray else 3
+    with subprocess.Popen(["ffmpeg", "-v", "error", "-ss", f"{start:.2f}", "-i", str(src),
+                           "-t", f"{end - start:.2f}", "-map", "0:v:0", "-vf", vf,
+                           "-fps_mode", "passthrough", "-f", "rawvideo",
+                           "-pix_fmt", "gray" if gray else "bgr24", "-"],
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as p:
+        for i in range(PLATE_MAX_FRAMES + 1):
+            buf = p.stdout.read(W * H * depth)
+            if len(buf) < W * H * depth:
+                break
+            yield i, np.frombuffer(buf, np.uint8).reshape((H, W, depth) if depth > 1 else (H, W))
+        p.kill()
+
+
+def plate_step(src, start, end):
+    """Seconds between the frames plate_frames gives."""
+    fps = video_size_rate(src)
+    return max(1, round((end - start) * fps / PLATE_MAX_FRAMES)) / fps
+
+
+def match_near(cv2, gray, tpl, cx, cy, reach):
+    """Best match for tpl whose top-left is within reach of (cx, cy): (score, x, y)."""
+    H, W = gray.shape
+    th, tw = tpl.shape
+    x0, y0 = max(0, int(cx - reach)), max(0, int(cy - reach))
+    x1, y1 = min(W, int(cx + reach) + tw), min(H, int(cy + reach) + th)
+    if x1 - x0 < tw or y1 - y0 < th:
+        return -1, cx, cy
+    r = cv2.matchTemplate(gray[y0:y1, x0:x1], tpl, cv2.TM_CCOEFF_NORMED)
+    _, score, _, (mx, my) = cv2.minMaxLoc(r)
+    return score, x0 + mx, y0 + my
+
+
+def cmd_plate(args):
+    try:
+        import cv2
+        import numpy as np
+    except ImportError:
+        sys.exit("plate needs OpenCV and numpy: apt install python3-opencv")
+    src = resolve(args.file)
+    if src.suffix.lower() not in VIDEO_EXT:
+        sys.exit("plate works on videos; for a photo, use crop with a tight --box")
+    t = args.t
+    start = max(0.0, args.start if args.start is not None else t - 1.5)
+    end = args.end if args.end is not None else t + 1.5
+    if not start <= t <= end:
+        sys.exit("--t must be between --start and --end")
+
+    # The frame the review looked at, read exactly as crop reads it.
+    with tempfile.TemporaryDirectory() as td:
+        if not ffmpeg_frame(src, t, Path(td) / "ref.png"):
+            sys.exit("Could not read that frame")
+        ref = cv2.imread(str(Path(td) / "ref.png"))
+    H, W = ref.shape[:2]
+    bx, by, bw, bh = parse_box(args.box)
+    pw, ph = max(8, int(bw * W)), max(4, int(bh * H))
+    mx, my = max(8, pw // 2), max(6, ph)           # bumper around the plate helps tracking
+    cx0, cy0 = max(0, int(bx * W) - mx), max(0, int(by * H) - my)
+    cw, ch = min(W - cx0, pw + 2 * mx), min(H - cy0, ph + 2 * my)
+    ref_gray = cv2.cvtColor(ref, cv2.COLOR_BGR2GRAY)
+    tpl0 = ref_gray[cy0:cy0 + ch, cx0:cx0 + cw]
+
+    # First pass, in grey (a third of the memory): follow the plate.
+    grays = [g for _, g in plate_frames(src, start, end, W, H, np, gray=True)]
+    if not grays:
+        sys.exit("Could not read the video")
+    dt = plate_step(src, start, end)
+
+    # The streamed frame that is the chosen one: the best match near t, near the box.
+    near = round((t - start) / dt)
+    reach = max(2 * pw, 40)
+    best = max((match_near(cv2, grays[i], tpl0, cx0, cy0, reach) + (i,)
+                for i in range(max(0, near - 3), min(len(grays), near + 4))))
+    _, x, y, r = best
+    track = {r: (x, y)}
+
+    # Follow the plate both ways, frame to frame, until it's lost.
+    for d in (1, -1):
+        (px, py), (vx, vy), i = track[r], (0, 0), r + d
+        while 0 <= i < len(grays):
+            prev = grays[i - d][py:py + ch, px:px + cw]
+            if prev.shape != (ch, cw):
+                break
+            score, nx, ny = match_near(cv2, grays[i], prev, px + vx, py + vy,
+                                       max(pw, 24) + abs(vx) + abs(vy))
+            if score < PLATE_MIN_MATCH:
+                break
+            vx, vy, px, py = nx - px, ny - py, nx, ny
+            track[i] = (px, py)
+            i += d
+
+    # Line each frame up with the chosen one (enlarged, sub-pixel), skip the blurred ones.
+    # Enlarge less when the plate is already big: the stack is held in memory.
+    U, pad = max(1, min(PLATE_UP, 600 // cw)), max(mx, my)
+    def region(img, x, y):
+        x0, y0 = max(0, x - pad), max(0, y - pad)
+        a = img[y0:y + ch + pad, x0:x + cw + pad]
+        a = cv2.copyMakeBorder(a, y0 - (y - pad), (y + ch + pad) - (y0 + a.shape[0]),
+                               x0 - (x - pad), (x + cw + pad) - (x0 + a.shape[1]),
+                               cv2.BORDER_REPLICATE)
+        return cv2.resize(a.astype(np.float32) / 255, None, fx=U, fy=U,
+                          interpolation=cv2.INTER_CUBIC)
+    ref_big = region(ref, cx0, cy0)
+    ref_big_gray = cv2.cvtColor(ref_big, cv2.COLOR_BGR2GRAY)
+    mask = np.zeros(ref_big_gray.shape, np.uint8)
+    mask[pad * U:(pad + ch) * U, pad * U:(pad + cw) * U] = 255
+    plate_area = (slice((pad + my) * U, (pad + my + ph) * U),
+                  slice((pad + mx) * U, (pad + mx + pw) * U))
+    view = (slice(pad * U, (pad + ch) * U), slice(pad * U, (pad + cw) * U))
+    aligned = []
+    del grays
+    # Second pass, in colour, one frame at a time: line each one up and keep only the plate area.
+    for i, frame in plate_frames(src, start, end, W, H, np):
+        if i not in track:
+            continue
+        x, y = track[i]
+        big = np.clip(region(frame, x, y), 0, 1)
+        g = cv2.cvtColor(big, cv2.COLOR_BGR2GRAY)
+        M = np.eye(3, dtype=np.float32)
+        try:
+            cc, M = cv2.findTransformECC(ref_big_gray, g, M, cv2.MOTION_HOMOGRAPHY,
+                                         (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 100, 1e-5),
+                                         mask, 5)
+        except cv2.error:
+            continue
+        if cc < PLATE_MIN_ECC:
+            continue
+        w = cv2.warpPerspective(big, M, ref_big.shape[1::-1],
+                                flags=cv2.INTER_LINEAR + cv2.WARP_INVERSE_MAP,
+                                borderMode=cv2.BORDER_REPLICATE)
+        sharp = cv2.Laplacian(cv2.cvtColor(w, cv2.COLOR_BGR2GRAY)[plate_area], cv2.CV_32F).var()
+        aligned.append((sharp, start + i * dt, (w[view] * 255).round().astype(np.uint8), cc))
+    if aligned:
+        cut = 0.5 * statistics.median(a[0] for a in aligned)
+        aligned = [a for a in aligned if a[0] >= cut]
+
+    def sharpen(a):
+        return np.clip(a + 1.5 * (a - cv2.GaussianBlur(a, (0, 0), 0.6 * U)), 0, 1)
+    rows = [(f"chosen frame @{t:.2f}s", ref_big[view])]
+    # Sharpest singles, from frames that line up well: a post in front also looks "sharp".
+    fit = statistics.median(a[3] for a in aligned) if aligned else 0
+    for _, when, w, _ in sorted((a for a in aligned if a[3] >= fit), key=lambda a: -a[0])[:2]:
+        rows.append((f"sharp single frame @{when:.2f}s", w / 255))
+    if len(aligned) >= 3:
+        stack = np.stack([a[2] for a in aligned])
+        rows.append((f"average of {len(aligned)} frames, sharpened",
+                     sharpen(stack.mean(0, dtype=np.float32) / 255)))
+        rows.append((f"median of {len(aligned)} frames, sharpened",
+                     sharpen(np.median(stack, 0).astype(np.float32) / 255)))
+
+    # One labelled column of rows, each scaled to the same width.
+    RW = 900
+    tiles = []
+    for label, a in rows:
+        im = Image.fromarray(cv2.cvtColor((np.clip(a, 0, 1) * 255).astype(np.uint8), cv2.COLOR_BGR2RGB))
+        tiles.append((label, im.resize((RW, max(1, RW * im.height // im.width)), Image.BICUBIC)))
+    LH = 24
+    sheet = Image.new("RGB", (RW, sum(LH + im.height for _, im in tiles)), "black")
+    draw, yy, f = ImageDraw.Draw(sheet), 0, font(18)
+    for label, im in tiles:
+        draw.text((6, yy + 2), label, fill="yellow", font=f)
+        sheet.paste(im, (0, yy + LH))
+        yy += LH + im.height
+    ZOOMS.mkdir(exist_ok=True)
+    out = ZOOMS / f"{zoom_stem(src)}_plate_{t:.2f}_{args.box.replace(',', '-')}.jpg"
+    sheet.save(out, quality=92)
+    span = sorted(track)
+    log(str(out))
+    log(f"followed the plate for {len(track)} frames ({start + span[0] * dt:.2f}-"
+        f"{start + span[-1] * dt:.2f}s), stacked {len(aligned)}"
+        + ("" if len(aligned) >= 3 else ": too few to stack, read the single frames"))
 
 
 def move_to_delete(p):
@@ -1641,6 +1845,12 @@ def main():
     b.add_argument("--end", type=float, required=True)
     b.add_argument("--fps", type=float, default=6)
     b.add_argument("--box")
+    pt = sub.add_parser("plate")
+    pt.add_argument("file")
+    pt.add_argument("--t", type=float, required=True, help="seconds into the video, where the plate shows")
+    pt.add_argument("--box", required=True, help="tight box round the plate at --t, as fractions x,y,w,h")
+    pt.add_argument("--start", type=float, help="first second to use (default --t minus 1.5)")
+    pt.add_argument("--end", type=float, help="last second to use (default --t plus 1.5)")
     d = sub.add_parser("done")
     d.add_argument("batch")
     d.add_argument("--force", action="store_true", help="apply even if unfinished (unanswered = keep)")
@@ -1666,7 +1876,7 @@ def main():
     sub.add_parser("smugmug-auth")
     args = ap.parse_args()
     {"status": cmd_status, "next": cmd_next, "prompt": cmd_prompt, "crop": cmd_crop,
-     "burst": cmd_burst, "done": cmd_done, "purge": cmd_purge, "clear-skipped": cmd_clear_skipped,
+     "burst": cmd_burst, "plate": cmd_plate, "done": cmd_done, "purge": cmd_purge, "clear-skipped": cmd_clear_skipped,
      "notify": cmd_notify, "share": cmd_share, "checks": cmd_checks, "serve": cmd_serve,
      "backfill": cmd_backfill, "plates": cmd_plates,
      "smugmug-auth": cmd_smugmug_auth}[args.cmd](args)
