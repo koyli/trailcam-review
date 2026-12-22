@@ -31,10 +31,13 @@ The batch to review is: `{{BATCH}}`
      with the time and tight box of the frame where the plate is clearest, and Read the
      picture it prints. It follows the plate through the clip, lines the frames up and
      averages them, which brings out characters no single frame shows; give
-     `--start`/`--end` if the plate is in view for longer than 1.5 s either side. Trust a
-     character only if it is the same in the average and the median, and doesn't
-     contradict the single frames; otherwise write `?`. Add `plate from stack` to the
-     note when the stack showed characters the single frames didn't.
+     `--start`/`--end` if the plate is in view for longer than 1.5 s either side. The
+     single frames come first: where one shows a character clearly, that is the reading,
+     and if the average or median shows something else there, write `?` for it, never
+     the stacked version (stacks can smear a 2 into a 7). Use the stack only for
+     characters no single frame shows, and only if the average and median agree. Add
+     `plate from stack` to the note when you did, so the plate log shows which reads
+     rest on the stack.
      At night the plate often glares white in infrared: look for a frame where the
      vehicle is further away or at an angle, where it doesn't.
    - **Before calling any event "nothing there", open a full-resolution `crop` of its

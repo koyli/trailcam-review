@@ -704,6 +704,8 @@ def cmd_plate(args):
     plate_area = (slice((pad + my) * U, (pad + my + ph) * U),
                   slice((pad + mx) * U, (pad + mx + pw) * U))
     view = (slice(pad * U, (pad + ch) * U), slice(pad * U, (pad + cw) * U))
+    plate_mask = np.zeros(mask.shape, np.uint8)
+    plate_mask[plate_area] = 255
     aligned = []
     del grays
     # Second pass, in colour, one frame at a time: line each one up and keep only the plate area.
@@ -725,24 +727,41 @@ def cmd_plate(args):
         w = cv2.warpPerspective(big, M, ref_big.shape[1::-1],
                                 flags=cv2.INTER_LINEAR + cv2.WARP_INVERSE_MAP,
                                 borderMode=cv2.BORDER_REPLICATE)
+        # Then on the plate alone: the bumper can line up while the characters are still
+        # a fraction of a pixel out, which smears them in the average.
+        A = np.eye(2, 3, dtype=np.float32)
+        try:
+            cc, A = cv2.findTransformECC(ref_big_gray, cv2.cvtColor(w, cv2.COLOR_BGR2GRAY), A,
+                                         cv2.MOTION_AFFINE,
+                                         (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 100, 1e-6),
+                                         plate_mask, 3)
+            w = cv2.warpAffine(w, A, ref_big.shape[1::-1],
+                               flags=cv2.INTER_LINEAR + cv2.WARP_INVERSE_MAP,
+                               borderMode=cv2.BORDER_REPLICATE)
+        except cv2.error:
+            pass
         sharp = cv2.Laplacian(cv2.cvtColor(w, cv2.COLOR_BGR2GRAY)[plate_area], cv2.CV_32F).var()
         aligned.append((sharp, start + i * dt, (w[view] * 255).round().astype(np.uint8), cc))
+    tracked = len(aligned)
     if aligned:
-        cut = 0.5 * statistics.median(a[0] for a in aligned)
+        # Only the best-aligned half: when the vehicle turns or comes closer, frames that
+        # only roughly line up smear the characters (a 2 became a 7).
+        fit = statistics.median(a[3] for a in aligned)
+        aligned = [a for a in aligned if a[3] >= fit]
+        cut = 0.5 * statistics.median(a[0] for a in aligned)   # and none of the blurred ones
         aligned = [a for a in aligned if a[0] >= cut]
 
     def sharpen(a):
         return np.clip(a + 1.5 * (a - cv2.GaussianBlur(a, (0, 0), 0.6 * U)), 0, 1)
     rows = [(f"chosen frame @{t:.2f}s", ref_big[view])]
-    # Sharpest singles, from frames that line up well: a post in front also looks "sharp".
-    fit = statistics.median(a[3] for a in aligned) if aligned else 0
-    for _, when, w, _ in sorted((a for a in aligned if a[3] >= fit), key=lambda a: -a[0])[:2]:
+    # Sharpest singles, from the well-aligned frames: a post in front also looks "sharp".
+    for _, when, w, _ in sorted(aligned, key=lambda a: -a[0])[:2]:
         rows.append((f"sharp single frame @{when:.2f}s", w / 255))
     if len(aligned) >= 3:
         stack = np.stack([a[2] for a in aligned])
-        rows.append((f"average of {len(aligned)} frames, sharpened",
+        rows.append((f"average of {len(aligned)} frames, sharpened (can smear: single frames win)",
                      sharpen(stack.mean(0, dtype=np.float32) / 255)))
-        rows.append((f"median of {len(aligned)} frames, sharpened",
+        rows.append((f"median of {len(aligned)} frames, sharpened (can smear: single frames win)",
                      sharpen(np.median(stack, 0).astype(np.float32) / 255)))
 
     # One labelled column of rows, each scaled to the same width.
@@ -764,7 +783,7 @@ def cmd_plate(args):
     span = sorted(track)
     log(str(out))
     log(f"followed the plate for {len(track)} frames ({start + span[0] * dt:.2f}-"
-        f"{start + span[-1] * dt:.2f}s), stacked {len(aligned)}"
+        f"{start + span[-1] * dt:.2f}s); {tracked} lined up, stacked the best {len(aligned)}"
         + ("" if len(aligned) >= 3 else ": too few to stack, read the single frames"))
 
 
