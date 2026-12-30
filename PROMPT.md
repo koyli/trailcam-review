@@ -29,7 +29,8 @@ The batch to review is: `{{BATCH}}`
      photo from the same event is usually sharper than a video frame: try it first.
      On a video, then run `python3 trailcam.py plate "FILE" --t SECONDS --box x,y,w,h`
      with the time and tight box of the frame where the plate is clearest, and Read the
-     picture it prints. It follows the plate through the clip, lines the frames up and
+     picture it prints. Run it in the foreground and wait for it, never in the
+     background: the review isn't finished until you have read its picture. It follows the plate through the clip, lines the frames up and
      averages them, which brings out characters no single frame shows; give
      `--start`/`--end` if the plate is in view for longer than 1.5 s either side. The
      single frames come first: where one shows a character clearly, that is the reading,
