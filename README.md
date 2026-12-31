@@ -11,6 +11,9 @@ doesn't happen. It all runs on your Claude plan, not on paid API tokens.
 
 1. **Start:** pings Healthchecks.io.
 2. **Purge:** deletes files in `to-delete` that were moved there more than 30 days ago.
+   If the disk then has less than 20 GB free (`min_free_gb`), it deletes more until it
+   has: first the files that have been in `to-delete` longest, then the oldest footage,
+   reviewed or not (see *Disk space* below).
 3. **Scan:** `trailcam.py` collects up to 200 finished, unreviewed files and groups them
    into events (a photo and the video from the same trigger form one event). It samples
    each video at 2 frames a second, keeps the most-active moments, and builds contact
@@ -53,7 +56,7 @@ nothing there (wind, leaves, fog, glare) or only routine visitors, which are set
   reported as failed to Healthchecks.io, and the next run finishes that batch first.
 - Any event without a verdict is kept.
 - Only files that this tool moved into `to-delete` (or older than 30 days by file date)
-  are ever deleted.
+  are ever deleted, except when the disk is nearly full (see *Disk space*).
 - Files still being copied (less than 10 minutes old) and hidden partial files are
   skipped.
 - If a Pushover message fails, those batches are reported again on the next run.
@@ -346,6 +349,8 @@ clip. Photos and frames already in an album aren't uploaded again.
 | `pushover.notify_when_nothing_new` | `false` | Message even when there's no new footage (Healthchecks.io already covers "is it working?") |
 | `max_files_per_batch`, `max_batches_per_run` | `200`, `2` | Lower these to use less of your plan per run |
 | `delete_after_days` | `30` | Days a file stays in `to-delete` |
+| `min_free_gb` | `20` | Free space to keep on the footage disk; `0` turns the floor off (see *Disk space*) |
+| `floor_keep_days` | `14` | Footage recorded this recently is never deleted to make space |
 | `smugmug.folder`, `smugmug.privacy` | `Wildlife`, `Unlisted` | The folder for species albums, and who can see it (`Public`, `Unlisted`, `Private`) |
 | `smugmug.album_privacy` | `Public` | The albums' own setting; the folder's still applies. `Unlisted` hides them when browsing the folder |
 | `smugmug.exclude` | `rat` | Species never uploaded (any word of the name matches) |
@@ -358,6 +363,20 @@ camera's name set on the camera itself replaces the id: the upload server keeps 
 in `.name` in the camera's folder, `motion/esp32cam/<id>/`. Other cameras are the
 folder under the source (`motion:anpr`, `ring-events:front-door`).
 `camera_names` renames any of them.
+
+## Disk space
+
+Kept footage is never deleted by age, so it builds up. When the footage disk has less than
+`min_free_gb` free (20 GB), each run deletes files until it's back to 20 GB: first
+from `to-delete`, the longest there first, then footage in the camera folders, oldest
+recording first. That includes footage not yet reviewed, and kept footage whatever is in
+it, people and vehicles included, so the footage reaches back as far as the disk allows.
+The plate log, `report.md`, and pictures already on SmugMug aren't affected. Footage
+recorded in the last `floor_keep_days` (14) is never deleted. If that still isn't enough, the message
+says so and you need to free space by hand.
+
+Whenever the floor deletes anything, the next notification says how much and how far
+back the deleted footage went. If there's nothing new to report, it's sent on its own.
 
 ## Already-reviewed footage
 

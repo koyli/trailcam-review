@@ -15,7 +15,8 @@ All state lives next to this script; settings are in config.json (copied from co
                          follow a number plate through the clip and stack the frames
                          (needs OpenCV: apt install python3-opencv)
   done BATCH [--force]   apply verdicts: keep in place, or move to to-delete
-  purge                  delete to-delete files older than delete_after_days; prints the count
+  purge                  delete to-delete files older than delete_after_days, then the oldest
+                         footage if the disk has less than min_free_gb free; prints the count
   clear-skipped [--dry-run]
                          move clips of the skip_kinds types to to-delete
   notify [--purged N]    send Pushover messages for batches not yet reported
@@ -955,9 +956,70 @@ def purge_sidecars():
     return deleted
 
 
+FLOOR_NOTE = HERE / "floor-note.txt"   # what the free-space floor did, for the next notification
+
+
+def enforce_floor():
+    """Keep min_free_gb free on the footage disk. Deletes to-delete files first (longest
+    there first), then the oldest footage by capture time, kept or not yet reviewed.
+    Never deletes footage recorded in the last floor_keep_days. Returns bytes freed."""
+    gb = CONFIG.get("min_free_gb", 20)
+    if not gb or not ROOT.is_dir():
+        return 0
+    need = gb * 2**30 - shutil.disk_usage(ROOT).free
+    if need <= 0:
+        return 0
+    moved_at = {}
+    if MANIFEST.exists():
+        for line in MANIFEST.read_text().splitlines():
+            if "\t" in line:
+                ts, r = line.split("\t", 1)
+                moved_at[r] = datetime.fromisoformat(ts)
+    trash = [p for p in TO_DELETE.rglob("*") if p.is_file() and p != MANIFEST] if TO_DELETE.is_dir() else []
+    trash.sort(key=lambda p: moved_at.get(p.relative_to(TO_DELETE).as_posix())
+               or datetime.fromtimestamp(p.stat().st_mtime))
+    newest = datetime.now() - timedelta(days=CONFIG.get("floor_keep_days", 14))
+    old = []
+    for src in SOURCES:
+        for p in src.rglob("*") if src.is_dir() else []:
+            if (p.is_file() and p.suffix.lower() in IMAGE_EXT | VIDEO_EXT
+                    and not any(part.startswith(".") for part in p.relative_to(ROOT).parts)
+                    and (t := capture_time(p)) < newest):
+                old.append((t, p))
+    old.sort()
+    freed, n_trash, n_old, last = 0, 0, 0, None
+    for p in trash:
+        if freed >= need:
+            break
+        freed += p.stat().st_size
+        p.unlink()
+        n_trash += 1
+    for t, p in old:
+        if freed >= need:
+            break
+        freed += p.stat().st_size
+        p.unlink()
+        n_old += 1
+        last = t
+    notes = []
+    if n_trash:
+        notes.append(f"{n_trash} files from to-delete early")
+    if n_old:
+        notes.append(f"{n_old} files of footage recorded up to {last:%d %b %Y}")
+    msg = f"Disk below {gb:g} GB free: deleted {' and '.join(notes) or 'nothing'} ({freed / 2**30:.1f} GB)."
+    if freed < need:
+        msg += (f" Still {(need - freed) / 2**30:.1f} GB short: nothing older than "
+                f"{CONFIG.get('floor_keep_days', 14)} days is left to delete. Free some space by hand.")
+    print(msg, file=sys.stderr)  # stdout is purge's count
+    with open(FLOOR_NOTE, "a") as f:
+        f.write(msg + "\n")
+    return freed
+
+
 def cmd_purge(_):
     """Delete to-delete files moved more than delete_after_days ago (by manifest; else by file age),
-    and old sidecar files whose clip has gone. Prints the number deleted from to-delete."""
+    and old sidecar files whose clip has gone; then keeps min_free_gb free (enforce_floor).
+    Prints the number deleted from to-delete for its age."""
     n = purge_sidecars()
     if n:
         print(f"Deleted {n} old sidecar files", file=sys.stderr)
@@ -965,6 +1027,7 @@ def cmd_purge(_):
     if n:
         print(f"Deleted {n} expired alert pages", file=sys.stderr)
     if not TO_DELETE.is_dir():
+        enforce_floor()
         print(0)
         return
     cutoff = datetime.now() - timedelta(days=CONFIG.get("delete_after_days", 30))
@@ -984,6 +1047,7 @@ def cmd_purge(_):
             p.unlink()
             moved_at.pop(r, None)
             deleted += 1
+    enforce_floor()
     for d in sorted((d for d in TO_DELETE.rglob("*") if d.is_dir()), key=lambda d: -len(d.parts)):
         if not any(d.iterdir()):
             d.rmdir()
@@ -1301,9 +1365,13 @@ def cmd_notify(args):
         notes.append(f"{len(pend)} batch(es) still to review; next run continues.")
     if problems:
         notes.append(f"{problems} file(s) unreadable.")
+    floor = FLOOR_NOTE.read_text().split("\n") if FLOOR_NOTE.exists() else []
+    notes += [l for l in floor if l]
     if not done:
-        if notes and p.get("notify_when_nothing_new", False):
-            pushover("Cameras: nothing new", "\n".join(notes), priority=-1)
+        if floor or (notes and p.get("notify_when_nothing_new", False)):
+            pushover("Cameras: nothing new" if not floor else "Cameras: disk space",
+                     html.escape("\n".join(notes)), priority=-1 if not floor else 0)
+            FLOOR_NOTE.unlink(missing_ok=True)
         log("Nothing to report")
         return
 
@@ -1337,6 +1405,7 @@ def cmd_notify(args):
 
     for b in done:
         (b / "NOTIFIED").write_text(datetime.now().isoformat() + "\n")
+    FLOOR_NOTE.unlink(missing_ok=True)
     log(f"Notified: {len(done)} batch(es), {len(people)} people alert line(s), {1 + len(extra)} summary message(s)")
 
 
