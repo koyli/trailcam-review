@@ -23,7 +23,7 @@ doesn't happen. It all runs on your Claude plan, not on paid API tokens.
      identified confidently, which pictures are good enough to share, and the number
      plate of each vehicle
    - `summary.md`: the phone summary
-   - `people.txt`, if anyone was seen
+   - `people.txt`, if anyone was seen (not for vehicles that only drive past)
    - ranked crops of the best moments
    - additions to `report.md`
 
@@ -35,8 +35,9 @@ doesn't happen. It all runs on your Claude plan, not on paid API tokens.
 6. **Share:** if SmugMug is set up, the pictures marked for sharing are uploaded, one
    album per species (see below).
 7. **Notify:** Pushover messages are sent, but only when there's something new:
-   - **People alert** (high priority, breaks through quiet hours) whenever people,
-     vehicles or dogs are seen, with the clearest photo.
+   - **People alert** (high priority, breaks through quiet hours) whenever people
+     or dogs are seen, or a vehicle stops, with the clearest photo. A vehicle that
+     only drives past goes in the summary (and the plate log) instead.
    - **Summary:** short bullets (human activity, unusual wildlife, routine wildlife in
      one line, things to check by eye), the counts, and the top photo.
    - **Up to 3 more photos** as quiet messages.

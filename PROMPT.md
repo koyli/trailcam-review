@@ -111,14 +111,21 @@ The batch to review is: `{{BATCH}}`
    If nothing happened, write a single bullet saying so.
    **If there was any human activity** (not camera maintenance alone), also write
    `people.txt`: one short line per event, e.g. `2 people with a dog, REAR 24 Oct 14:05`
-   or `white van AB12 CDE, DRIVE 24 Oct 14:05`.
-   It is sent at once as a separate high-priority alert.
+   or `white van AB12 CDE stopped, DRIVE 24 Oct 14:05`.
+   It is sent at once as a separate high-priority alert, so leave out a vehicle that
+   only drives past: one that keeps moving through the frame, with nobody getting out
+   and no one on foot or dog in the event. It still goes under **Human activity** and
+   in `plates`. A vehicle that stops, parks, turns round, or that someone gets in or
+   out of goes in `people.txt`; say `stopped` or what happened. Check the whole clip
+   before deciding it didn't stop. Write no `people.txt` if every event is a passing
+   vehicle or camera maintenance.
 5. Save crops of up to 4 of the most interesting events with `crop`, and copy them into
    the batch's `attach/` folder. Use `--box` so the animal or person fills a good part of
    the picture (they're viewed on a phone), but leave enough around them to see
    where they are. Start each name with its rank, e.g.
    `1 Badger side-on - DTCH 11 Sep 03.47.jpg`. Name the clearest picture of any people
-   `people - REAR 24 Oct 14.05.jpg`, so it goes with the people alert. The top-ranked
+   `people - REAR 24 Oct 14.05.jpg`, so it goes with the people alert (only when
+   there is a `people.txt`). The top-ranked
    photo goes with the summary, and the next few follow as quiet extra messages.
 6. Add new notable sightings to `report.md` (one section per species, then People,
    then Notes). Never delete or rewrite earlier entries: the owner has corrected some by
